@@ -22,12 +22,15 @@ ALLOWED = ("youtube.com", "youtu.be", "tiktok.com", "facebook.com", "fb.watch",
            "instagram.com", "twitter.com", "x.com")
 MODES = {"720": "🎬 720p", "360": "📱 360p", "mp3": "🎵 MP3"}
 slots = asyncio.Semaphore(2)
+# YouTube bot-checks datacenter IPs; these clients still get formats without cookies.
+YDL_BASE = {"noplaylist": True, "quiet": True,
+            "extractor_args": {"youtube": {"player_client": ["default", "web_embedded"]}}}
 busy: set[int] = set()
 progress: dict[int, int] = {}
 
 
 def fetch_info(url: str) -> dict:
-    with YoutubeDL({"noplaylist": True, "quiet": True}) as ydl:
+    with YoutubeDL(YDL_BASE) as ydl:
         i = ydl.extract_info(url, download=False)
     return {"title": i.get("title") or "វីដេអូ", "thumbnail": i.get("thumbnail"),
             "uploader": i.get("uploader") or "", "duration": int(i.get("duration") or 0)}
@@ -42,8 +45,8 @@ def clean_url(text: str):
 
 
 def download(url: str, folder: str, mode: str, hook) -> Path:
-    opts = {"outtmpl": f"{folder}/%(id)s.%(ext)s", "noplaylist": True,
-            "quiet": True, "max_filesize": MAX_BYTES, "progress_hooks": [hook]}
+    opts = {**YDL_BASE, "outtmpl": f"{folder}/%(id)s.%(ext)s",
+            "max_filesize": MAX_BYTES, "progress_hooks": [hook]}
     if mode == "mp3":
         opts |= {"format": "ba/b",
                  "postprocessors": [{"key": "FFmpegExtractAudio", "preferredcodec": "mp3"}]}
