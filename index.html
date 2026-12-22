@@ -9,7 +9,7 @@
 <style>
 *{box-sizing:border-box;margin:0}
 body{min-height:100vh;display:grid;place-items:center;padding:20px;color:#fff;
- font-family:'Kantumruy Pro',sans-serif;background:#10163a;overflow:hidden}
+ font-family:'Kantumruy Pro',sans-serif;background:#10163a;overflow-x:hidden}
 body::before,body::after{content:"";position:fixed;width:75vmax;height:75vmax;border-radius:50%;filter:blur(50px);z-index:-1}
 body::before{background:#1fb6c9;top:-30vmax;left:-25vmax}
 body::after{background:#d9468f;bottom:-35vmax;right:-30vmax}
@@ -28,20 +28,35 @@ input::placeholder{color:rgba(255,255,255,.65)}
 #go{padding:15px;border:0;background:#fff;color:#10163a;font-weight:600}
 #go:disabled{opacity:.6}
 button:focus-visible,input:focus-visible{outline:2px solid #fff;outline-offset:2px}
+.row{display:flex;gap:8px}#paste{width:auto;padding:0 16px;background:rgba(255,255,255,.15);border:0}
+#preview{margin-top:14px;border-radius:18px;overflow:hidden;background:rgba(0,0,0,.2)}
+#preview img{display:block;width:100%;aspect-ratio:16/9;object-fit:cover}
+#preview div{padding:12px}small{display:block;opacity:.75}
+progress{width:100%;height:8px;margin-top:14px;accent-color:#fff}
+#history button{margin-top:8px;padding:8px 12px;background:rgba(255,255,255,.1);border:0;text-align:left;font-size:.8rem;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+[hidden]{display:none}
+#clear{margin-top:12px;background:none;border:0;font-size:.8rem;opacity:.7}
 #status{margin-top:16px;min-height:1.6em;text-align:center}
 </style>
 </head>
 <body>
 <main class="glass">
  <h1>ទាញយកវីដេអូ</h1>
- <input id="url" type="url" placeholder="បិទភ្ជាប់ link នៅទីនេះ" aria-label="Link វីដេអូ">
+ <div class="row">
+  <input id="url" type="url" placeholder="បិទភ្ជាប់ link នៅទីនេះ" aria-label="Link វីដេអូ">
+  <button id="paste">Paste</button>
+ </div>
+ <div id="preview" hidden><img id="thumb" alt=""><div><b id="title"></b><small id="meta"></small></div></div>
  <div class="modes">
   <button data-mode="720" aria-pressed="true">720p</button>
   <button data-mode="360" aria-pressed="false">360p</button>
   <button data-mode="mp3" aria-pressed="false">MP3</button>
  </div>
  <button id="go">ទាញយក</button>
+ <progress id="bar" max="100" hidden></progress>
  <p id="status" role="status"></p>
+ <div id="history"></div>
+ <button id="clear" hidden>លុបប្រវត្តិ</button>
 </main>
 <script>
 const tg = window.Telegram?.WebApp; tg?.ready(); tg?.expand();
@@ -52,22 +67,73 @@ document.querySelectorAll("[data-mode]").forEach(b => b.onclick = () => {
   document.querySelectorAll("[data-mode]").forEach(x => x.setAttribute("aria-pressed", x === b));
   tg?.HapticFeedback?.selectionChanged();
 });
+const api = async (path, body = {}) => (await fetch("/api/" + path, {method: "POST",
+  headers: {"Content-Type": "application/json"},
+  body: JSON.stringify({...body, initData: tg?.initData || ""})})).json();
+const load = () => { try { return JSON.parse(localStorage.getItem("links")) || []; } catch { return []; } };
+function showHistory() {
+  $("clear").hidden = !load().length;
+  $("history").replaceChildren(...load().map(x => {
+    const b = document.createElement("button");
+    b.textContent = x.title;
+    b.onclick = () => { $("url").value = x.url; preview(); };
+    return b;
+  }));
+}
+function remember(url) {
+  const title = $("preview").hidden ? url : $("title").textContent;
+  try { localStorage.setItem("links", JSON.stringify([{url, title}, ...load().filter(x => x.url !== url)].slice(0, 3))); } catch {}
+  showHistory();
+}
+async function preview() {
+  const url = $("url").value.trim();
+  $("preview").hidden = true;
+  if (!url) return;
+  $("status").textContent = "កំពុងស្វែងរក…";
+  try {
+    const d = await api("info", {url});
+    if (url !== $("url").value.trim()) return;
+    if (d.error) { $("status").textContent = d.error; return; }
+    $("thumb").hidden = !d.thumbnail;
+    if (d.thumbnail) $("thumb").src = d.thumbnail;
+    $("title").textContent = d.title;
+    const time = d.duration ? Math.floor(d.duration / 60) + ":" + String(d.duration % 60).padStart(2, "0") : "";
+    $("meta").textContent = [d.uploader, time].filter(Boolean).join(", ");
+    $("preview").hidden = false;
+    $("status").textContent = "";
+  } catch { $("status").textContent = "ភ្ជាប់ server មិនបាន។"; }
+}
+$("thumb").onerror = () => $("thumb").hidden = true;
+$("url").onchange = preview;
+$("paste").onclick = async () => {
+  try { $("url").value = await navigator.clipboard.readText(); preview(); }
+  catch { $("url").focus(); $("status").textContent = "ចុចឱ្យជាប់លើប្រអប់ ដើម្បី paste។"; }
+};
 $("go").onclick = async () => {
   const url = $("url").value.trim();
   if (!url) { $("status").textContent = "សូមបិទភ្ជាប់ link សិន។"; return; }
   $("go").disabled = true;
+  $("bar").hidden = false;
+  $("bar").value = 0;
   $("status").textContent = "កំពុងទាញយក…";
+  const timer = setInterval(async () => {
+    try {
+      const p = (await api("progress")).percent;
+      if (p) { $("bar").value = p; $("status").textContent = p < 99 ? "កំពុងទាញយក " + p + "%" : "កំពុងផ្ញើទៅ chat…"; }
+    } catch {}
+  }, 1000);
   try {
-    const res = await fetch("/api/download", {method: "POST",
-      headers: {"Content-Type": "application/json"},
-      body: JSON.stringify({url, mode, initData: tg?.initData || ""})});
-    const data = await res.json();
-    $("status").textContent = data.error || "រួចរាល់។ File នៅក្នុង chat របស់ bot។";
-  } catch {
-    $("status").textContent = "ភ្ជាប់ server មិនបាន។ សូមសាកម្ដងទៀត។";
-  }
+    const d = await api("download", {url, mode});
+    $("status").textContent = d.error || "រួចរាល់។ File នៅក្នុង chat របស់ bot។";
+    tg?.HapticFeedback?.notificationOccurred(d.error ? "error" : "success");
+    if (!d.error) remember(url);
+  } catch { $("status").textContent = "ភ្ជាប់ server មិនបាន។ សូមសាកម្ដងទៀត។"; }
+  clearInterval(timer);
+  $("bar").hidden = true;
   $("go").disabled = false;
 };
+$("clear").onclick = () => { try { localStorage.removeItem("links"); } catch {} showHistory(); };
+showHistory();
 </script>
 </body>
 </html>

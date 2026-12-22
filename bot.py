@@ -1,10 +1,12 @@
 import asyncio, hashlib, hmac, json, logging, os, re, secrets, tempfile, time
+from html import escape
 from pathlib import Path
 from urllib.parse import parse_qsl, urlparse
 
 from aiohttp import web
 from telegram import (InlineKeyboardButton as Btn, InlineKeyboardMarkup as Markup,
                       MenuButtonWebApp, Update, WebAppInfo)
+from telegram.error import TelegramError
 from telegram.ext import (Application, CallbackQueryHandler, CommandHandler,
                           ContextTypes, MessageHandler, filters)
 from yt_dlp import YoutubeDL
@@ -21,6 +23,14 @@ ALLOWED = ("youtube.com", "youtu.be", "tiktok.com", "facebook.com", "fb.watch",
 MODES = {"720": "🎬 720p", "360": "📱 360p", "mp3": "🎵 MP3"}
 slots = asyncio.Semaphore(2)
 busy: set[int] = set()
+progress: dict[int, int] = {}
+
+
+def fetch_info(url: str) -> dict:
+    with YoutubeDL({"noplaylist": True, "quiet": True}) as ydl:
+        i = ydl.extract_info(url, download=False)
+    return {"title": i.get("title") or "វីដេអូ", "thumbnail": i.get("thumbnail"),
+            "uploader": i.get("uploader") or "", "duration": int(i.get("duration") or 0)}
 
 
 def clean_url(text: str):
@@ -31,9 +41,9 @@ def clean_url(text: str):
     return m.group() if any(host == d or host.endswith("." + d) for d in ALLOWED) else None
 
 
-def download(url: str, folder: str, mode: str) -> Path:
+def download(url: str, folder: str, mode: str, hook) -> Path:
     opts = {"outtmpl": f"{folder}/%(id)s.%(ext)s", "noplaylist": True,
-            "quiet": True, "max_filesize": MAX_BYTES}
+            "quiet": True, "max_filesize": MAX_BYTES, "progress_hooks": [hook]}
     if mode == "mp3":
         opts |= {"format": "ba/b",
                  "postprocessors": [{"key": "FFmpegExtractAudio", "preferredcodec": "mp3"}]}
@@ -53,10 +63,17 @@ async def deliver(bot, user_id: int, chat_id: int, url: str, mode: str):
     if user_id in busy:
         return "សូមរង់ចាំការទាញយកមុនចប់សិន។"
     busy.add(user_id)
+    progress[user_id] = 0
+
+    def hook(d):
+        total = d.get("total_bytes") or d.get("total_bytes_estimate")
+        if total:
+            progress[user_id] = min(99, int(d.get("downloaded_bytes", 0) * 100 / total))
+
     try:
         async with slots:
             with tempfile.TemporaryDirectory() as folder:
-                path = await asyncio.to_thread(download, url, folder, mode)
+                path = await asyncio.to_thread(download, url, folder, mode, hook)
                 if path.stat().st_size > MAX_BYTES:
                     return "File ធំជាង 50MB។ សាក 360p ឬ MP3។"
                 with path.open("rb") as f:
@@ -67,11 +84,15 @@ async def deliver(bot, user_id: int, chat_id: int, url: str, mode: str):
         return "ទាញយកមិនបាន។ ពិនិត្យថា link ជាសាធារណៈ ហើយ file តូចជាង 50MB។"
     finally:
         busy.discard(user_id)
+        progress.pop(user_id, None)
 
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     kb = Markup([[Btn("✨ បើក Downloader", web_app=WebAppInfo(WEBAPP_URL))]]) if WEBAPP_URL else None
-    await update.message.reply_text("👋 ផ្ញើ link វីដេអូមក ឬបើក app ខាងក្រោម។", reply_markup=kb)
+    await update.message.reply_text(
+        "<b>Downloader</b>\n\nផ្ញើ link វីដេអូមក រួចរើសគុណភាព។\n"
+        "<i>YouTube, TikTok, Facebook, Instagram, X (អតិបរមា 50MB)</i>",
+        parse_mode="HTML", reply_markup=kb)
 
 
 async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -79,23 +100,72 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not url:
         await update.message.reply_text("សូមផ្ញើ link ពី YouTube, TikTok, Facebook, Instagram ឬ X។")
         return
+    await update.effective_chat.send_action("typing")
+    try:
+        async with slots:
+            info = await asyncio.to_thread(fetch_info, url)
+    except Exception:
+        logging.exception("info failed")
+        info = {"title": "វីដេអូ", "thumbnail": None, "uploader": "", "duration": 0}
     key = secrets.token_hex(4)
     context.user_data[key] = url
-    kb = Markup([[Btn(label, callback_data=f"{key}:{mode}") for mode, label in MODES.items()]])
-    await update.message.reply_text("រើសគុណភាព៖", reply_markup=kb)
+    kb = Markup([[Btn(label, callback_data=f"{key}:{mode}") for mode, label in MODES.items()],
+                 [Btn("✖️ បោះបង់", callback_data=f"{key}:x")]])
+    text = f"<b>{escape(info['title'][:200])}</b>"
+    if info["uploader"]:
+        text += f"\n👤 {escape(info['uploader'][:80])}"
+    if info["duration"]:
+        m, sec = divmod(info["duration"], 60)
+        text += f"\n⏱ {m}:{sec:02d}"
+    if info["thumbnail"]:
+        try:
+            await update.message.reply_photo(info["thumbnail"], caption=text,
+                                             parse_mode="HTML", reply_markup=kb)
+            return
+        except TelegramError:
+            logging.warning("thumbnail failed")
+    await update.message.reply_text(text, parse_mode="HTML", reply_markup=kb)
+
+
+async def show_progress(status, user_id: int):
+    last = None
+    while True:
+        await asyncio.sleep(2)
+        p = progress.get(user_id, 0)
+        if p and p != last:
+            last = p
+            bar = "▰" * (p // 10) + "▱" * (10 - p // 10)
+            try:
+                await status.edit_text(f"{bar} {p}%" if p < 99 else "📤 កំពុងផ្ញើ...")
+            except TelegramError:
+                pass
 
 
 async def on_button(update: Update, context: ContextTypes.DEFAULT_TYPE):
     q = update.callback_query
     await q.answer()
     key, mode = q.data.split(":")
+    if mode == "x":
+        context.user_data.pop(key, None)
+        await q.message.delete()
+        return
     url = context.user_data.get(key)
     if not url:
-        await q.edit_message_text("ប៊ូតុងនេះហួសសុពលភាព។ សូមផ្ញើ link ម្ដងទៀត។")
+        await q.message.reply_text("ប៊ូតុងនេះហួសសុពលភាព។ សូមផ្ញើ link ម្ដងទៀត។")
         return
-    await q.edit_message_text(f"⏳ កំពុងទាញយក {MODES[mode]}...")
-    error = await deliver(context.bot, q.from_user.id, q.message.chat.id, url, mode)
-    await q.edit_message_text(f"❌ {error}" if error else "✅ រួចរាល់")
+    status = await q.message.reply_text(f"⏳ កំពុងទាញយក {MODES[mode]}...")
+    ticker = None
+    if q.from_user.id not in busy:
+        ticker = asyncio.create_task(show_progress(status, q.from_user.id))
+    try:
+        error = await deliver(context.bot, q.from_user.id, q.message.chat.id, url, mode)
+    finally:
+        if ticker:
+            ticker.cancel()
+    if error:
+        await status.edit_text(f"❌ {error}")
+    else:
+        await status.delete()
 
 
 def verify(init_data: str):
@@ -132,12 +202,40 @@ async def api_download(request):
     return web.json_response({"error": error} if error else {"ok": True})
 
 
+async def read_user(request):
+    try:
+        body = await request.json()
+        return body, verify(body["initData"])
+    except (ValueError, KeyError, TypeError):
+        return {}, None
+
+
+async def api_info(request):
+    body, user_id = await read_user(request)
+    url = clean_url(str(body.get("url", "")))
+    if not user_id or not url:
+        return web.json_response({"error": "Link ឬការចូលប្រើមិនត្រឹមត្រូវ។"}, status=400)
+    try:
+        async with slots:
+            return web.json_response(await asyncio.to_thread(fetch_info, url))
+    except Exception:
+        logging.exception("info failed")
+        return web.json_response({"error": "មើលព័ត៌មានវីដេអូមិនបាន។"})
+
+
+async def api_progress(request):
+    _, user_id = await read_user(request)
+    return web.json_response({"percent": progress.get(user_id, 0)})
+
+
 async def post_init(app: Application):
     server = web.Application()
     server["bot"] = app.bot
-    server.add_routes([web.get("/", index), web.post("/api/download", api_download)])
+    server.add_routes([web.get("/", index), web.post("/api/download", api_download),
+                       web.post("/api/info", api_info), web.post("/api/progress", api_progress)])
     runner = web.AppRunner(server)
     await runner.setup()
+    await app.bot.set_my_commands([("start", "ចាប់ផ្ដើម")])
     await web.TCPSite(runner, "0.0.0.0", int(os.getenv("PORT", "8080"))).start()
     if WEBAPP_URL:
         await app.bot.set_chat_menu_button(
