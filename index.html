@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="km">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Downloader</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<link href="https://fonts.googleapis.com/css2?family=Kantumruy+Pro:wght@400;600&display=swap" rel="stylesheet">
+<style>
+*{box-sizing:border-box;margin:0}
+body{min-height:100vh;display:grid;place-items:center;padding:20px;color:#fff;
+ font-family:'Kantumruy Pro',sans-serif;background:#10163a;overflow:hidden}
+body::before,body::after{content:"";position:fixed;width:75vmax;height:75vmax;border-radius:50%;filter:blur(50px);z-index:-1}
+body::before{background:#1fb6c9;top:-30vmax;left:-25vmax}
+body::after{background:#d9468f;bottom:-35vmax;right:-30vmax}
+.glass{background:rgba(255,255,255,.1);border:1px solid rgba(255,255,255,.25);
+ backdrop-filter:blur(24px) saturate(160%);-webkit-backdrop-filter:blur(24px) saturate(160%);
+ box-shadow:inset 0 1px 0 rgba(255,255,255,.35),0 20px 50px rgba(0,0,0,.3)}
+main{width:100%;max-width:400px;padding:28px 22px;border-radius:30px}
+h1{font-size:1.6rem;margin-bottom:20px}
+input,button{font:inherit;color:inherit;width:100%;border-radius:16px}
+input{padding:15px;background:rgba(0,0,0,.2);border:1px solid rgba(255,255,255,.2)}
+input::placeholder{color:rgba(255,255,255,.65)}
+.modes{display:grid;grid-template-columns:repeat(3,1fr);gap:4px;margin:14px 0;padding:4px;
+ border-radius:18px;background:rgba(0,0,0,.2)}
+.modes button{padding:10px;background:none;border:0;border-radius:14px}
+.modes button[aria-pressed=true]{background:rgba(255,255,255,.25);box-shadow:inset 0 1px 0 rgba(255,255,255,.4)}
+#go{padding:15px;border:0;background:#fff;color:#10163a;font-weight:600}
+#go:disabled{opacity:.6}
+button:focus-visible,input:focus-visible{outline:2px solid #fff;outline-offset:2px}
+#status{margin-top:16px;min-height:1.6em;text-align:center}
+</style>
+</head>
+<body>
+<main class="glass">
+ <h1>ទាញយកវីដេអូ</h1>
+ <input id="url" type="url" placeholder="បិទភ្ជាប់ link នៅទីនេះ" aria-label="Link វីដេអូ">
+ <div class="modes">
+  <button data-mode="720" aria-pressed="true">720p</button>
+  <button data-mode="360" aria-pressed="false">360p</button>
+  <button data-mode="mp3" aria-pressed="false">MP3</button>
+ </div>
+ <button id="go">ទាញយក</button>
+ <p id="status" role="status"></p>
+</main>
+<script>
+const tg = window.Telegram?.WebApp; tg?.ready(); tg?.expand();
+const $ = id => document.getElementById(id);
+let mode = "720";
+document.querySelectorAll("[data-mode]").forEach(b => b.onclick = () => {
+  mode = b.dataset.mode;
+  document.querySelectorAll("[data-mode]").forEach(x => x.setAttribute("aria-pressed", x === b));
+  tg?.HapticFeedback?.selectionChanged();
+});
+$("go").onclick = async () => {
+  const url = $("url").value.trim();
+  if (!url) { $("status").textContent = "សូមបិទភ្ជាប់ link សិន។"; return; }
+  $("go").disabled = true;
+  $("status").textContent = "កំពុងទាញយក…";
+  try {
+    const res = await fetch("/api/download", {method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({url, mode, initData: tg?.initData || ""})});
+    const data = await res.json();
+    $("status").textContent = data.error || "រួចរាល់។ File នៅក្នុង chat របស់ bot។";
+  } catch {
+    $("status").textContent = "ភ្ជាប់ server មិនបាន។ សូមសាកម្ដងទៀត។";
+  }
+  $("go").disabled = false;
+};
+</script>
+</body>
+</html>
