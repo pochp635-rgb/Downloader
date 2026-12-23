@@ -17,7 +17,7 @@ body::after{background:#d9468f;bottom:-35vmax;right:-30vmax}
  backdrop-filter:blur(24px) saturate(160%);-webkit-backdrop-filter:blur(24px) saturate(160%);
  box-shadow:inset 0 1px 0 rgba(255,255,255,.35),0 20px 50px rgba(0,0,0,.3)}
 main{width:100%;max-width:400px;padding:28px 22px;border-radius:30px}
-h1{font-size:1.6rem;margin-bottom:20px}
+h1{font-size:1.6rem}.sub{font-size:.8rem;opacity:.7;margin:4px 0 20px}
 input,button{font:inherit;color:inherit;width:100%;border-radius:16px}
 input{padding:15px;background:rgba(0,0,0,.2);border:1px solid rgba(255,255,255,.2)}
 input::placeholder{color:rgba(255,255,255,.65)}
@@ -25,6 +25,7 @@ input::placeholder{color:rgba(255,255,255,.65)}
  border-radius:18px;background:rgba(0,0,0,.2)}
 .modes button{padding:10px;background:none;border:0;border-radius:14px}
 .modes button[aria-pressed=true]{background:rgba(255,255,255,.25);box-shadow:inset 0 1px 0 rgba(255,255,255,.4)}
+button{cursor:pointer;transition:transform .15s,background .2s}button:active{transform:scale(.97)}
 #go{padding:15px;border:0;background:#fff;color:#10163a;font-weight:600}
 #go:disabled{opacity:.6}
 button:focus-visible,input:focus-visible{outline:2px solid #fff;outline-offset:2px}
@@ -42,6 +43,7 @@ progress{width:100%;height:8px;margin-top:14px;accent-color:#fff}
 <body>
 <main class="glass">
  <h1>ទាញយកវីដេអូ</h1>
+ <p class="sub">YouTube, TikTok, Facebook, Instagram, X</p>
  <div class="row">
   <input id="url" type="url" placeholder="បិទភ្ជាប់ link នៅទីនេះ" aria-label="Link វីដេអូ">
   <button id="paste">Paste</button>

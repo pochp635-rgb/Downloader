@@ -22,15 +22,44 @@ ALLOWED = ("youtube.com", "youtu.be", "tiktok.com", "facebook.com", "fb.watch",
            "instagram.com", "twitter.com", "x.com")
 MODES = {"720": "🎬 720p", "360": "📱 360p", "mp3": "🎵 MP3"}
 slots = asyncio.Semaphore(2)
-# YouTube bot-checks datacenter IPs; these clients still get formats without cookies.
-YDL_BASE = {"noplaylist": True, "quiet": True,
-            "extractor_args": {"youtube": {"player_client": ["default", "web_embedded"]}}}
 busy: set[int] = set()
 progress: dict[int, int] = {}
 
 
+COOKIES_FILE = None
+if os.getenv("YT_COOKIES"):
+    COOKIES_FILE = Path(tempfile.gettempdir()) / "yt-cookies.txt"
+    COOKIES_FILE.write_text(os.environ["YT_COOKIES"].strip() + "\n")
+    COOKIES_FILE.chmod(0o600)
+
+
+def auth(url: str) -> dict:
+    """Extra yt-dlp options, applied to YouTube links only."""
+    host = (urlparse(url).hostname or "").lower()
+    if not host.endswith(("youtube.com", "youtu.be")):
+        return {}
+    opts = {}
+    if COOKIES_FILE:
+        opts["cookiefile"] = str(COOKIES_FILE)
+    if os.getenv("YT_PROXY"):
+        opts["proxy"] = os.environ["YT_PROXY"]
+    return opts
+
+
+def explain(error: Exception) -> str:
+    text = str(error)
+    low = text.lower()
+    if "age-restricted" in low:
+        return "វីដេអូនេះកំណត់អាយុ ដូច្នេះ bot នេះមិនទាញយកទេ។"
+    if "private" in low or "log in" in low or "login required" in low:
+        return "វីដេអូនេះត្រូវ login ទើបមើលបាន។ Bot ទាញបានតែវីដេអូសាធារណៈ។"
+    if "not a bot" in text or "403" in text:
+        return "YouTube បានទប់ស្កាត់ server របស់ bot។ ម្ចាស់ bot ត្រូវកំណត់ YT_COOKIES ឬ YT_PROXY (ឬ cookies ផុតកំណត់)។"
+    return "ទាញយកមិនបាន។ ពិនិត្យថា link ជាសាធារណៈ ហើយ file តូចជាង 50MB។"
+
+
 def fetch_info(url: str) -> dict:
-    with YoutubeDL(YDL_BASE) as ydl:
+    with YoutubeDL({"noplaylist": True, "quiet": True} | auth(url)) as ydl:
         i = ydl.extract_info(url, download=False)
     return {"title": i.get("title") or "វីដេអូ", "thumbnail": i.get("thumbnail"),
             "uploader": i.get("uploader") or "", "duration": int(i.get("duration") or 0)}
@@ -45,17 +74,19 @@ def clean_url(text: str):
 
 
 def download(url: str, folder: str, mode: str, hook) -> Path:
-    opts = {**YDL_BASE, "outtmpl": f"{folder}/%(id)s.%(ext)s",
-            "max_filesize": MAX_BYTES, "progress_hooks": [hook]}
+    opts = {"outtmpl": f"{folder}/%(id)s.%(ext)s", "noplaylist": True,
+            "quiet": True, "max_filesize": MAX_BYTES, "progress_hooks": [hook]}
     if mode == "mp3":
         opts |= {"format": "ba/b",
                  "postprocessors": [{"key": "FFmpegExtractAudio", "preferredcodec": "mp3"}]}
     else:
         opts |= {"format": "bv*+ba/b", "merge_output_format": "mp4",
                  "format_sort": [f"res:{mode}", "vcodec:h264", "acodec:m4a"]}
-    with YoutubeDL(opts) as ydl:
+    with YoutubeDL(opts | auth(url)) as ydl:
         ydl.extract_info(url, download=True)
-    files = [f for f in Path(folder).iterdir() if f.suffix not in (".part", ".ytdl")]
+    files = [f for f in Path(folder).iterdir()
+             if f.is_file() and f.suffix not in (".part", ".ytdl")
+             and not re.search(r"\.f[\w-]+$", f.stem)]
     if not files:
         raise ValueError("no file")
     return max(files, key=lambda f: f.stat().st_size)
@@ -76,15 +107,31 @@ async def deliver(bot, user_id: int, chat_id: int, url: str, mode: str):
     try:
         async with slots:
             with tempfile.TemporaryDirectory() as folder:
-                path = await asyncio.to_thread(download, url, folder, mode, hook)
+                try:
+                    path = await asyncio.to_thread(download, url, folder, mode, hook)
+                except ValueError:
+                    path = None
+                if mode == "720" and (path is None or path.stat().st_size > MAX_BYTES):
+                    # 720p ធំពេក: សាក 360p ដោយស្វ័យប្រវត្តិ
+                    retry = Path(folder, "small")
+                    retry.mkdir()
+                    path = await asyncio.to_thread(download, url, str(retry), "360", hook)
+                if path is None:
+                    return "File ធំជាង 50MB។ សាក MP3។"
                 if path.stat().st_size > MAX_BYTES:
                     return "File ធំជាង 50MB។ សាក 360p ឬ MP3។"
                 with path.open("rb") as f:
-                    send = bot.send_audio if mode == "mp3" else bot.send_document
-                    await send(chat_id, f, write_timeout=120, read_timeout=120)
-    except Exception:
+                    wait = {"write_timeout": 120, "read_timeout": 120}
+                    if mode == "mp3":
+                        await bot.send_audio(chat_id, f, **wait)
+                    elif path.suffix == ".mp4":
+                        # ផ្ញើជាវីដេអូ ដើម្បីចុចមើលបានភ្លាមក្នុង chat
+                        await bot.send_video(chat_id, f, supports_streaming=True, **wait)
+                    else:
+                        await bot.send_document(chat_id, f, **wait)
+    except Exception as e:
         logging.exception("download failed")
-        return "ទាញយកមិនបាន។ ពិនិត្យថា link ជាសាធារណៈ ហើយ file តូចជាង 50MB។"
+        return explain(e)
     finally:
         busy.discard(user_id)
         progress.pop(user_id, None)
@@ -98,6 +145,12 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         parse_mode="HTML", reply_markup=kb)
 
 
+async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    await update.message.reply_text(
+        "<b>របៀបប្រើ</b>\n\n1. Copy link វីដេអូ\n2. ផ្ញើមកទីនេះ\n3. រើស 720p, 360p ឬ MP3\n\n"
+        "<i>ទាញបានតែវីដេអូសាធារណៈ ទំហំមិនលើស 50MB។</i>", parse_mode="HTML")
+
+
 async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
     url = clean_url(update.message.text)
     if not url:
@@ -107,9 +160,10 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
     try:
         async with slots:
             info = await asyncio.to_thread(fetch_info, url)
-    except Exception:
+    except Exception as e:
         logging.exception("info failed")
-        info = {"title": "វីដេអូ", "thumbnail": None, "uploader": "", "duration": 0}
+        await update.message.reply_text(f"❌ {explain(e)}")
+        return
     key = secrets.token_hex(4)
     context.user_data[key] = url
     kb = Markup([[Btn(label, callback_data=f"{key}:{mode}") for mode, label in MODES.items()],
@@ -221,9 +275,9 @@ async def api_info(request):
     try:
         async with slots:
             return web.json_response(await asyncio.to_thread(fetch_info, url))
-    except Exception:
+    except Exception as e:
         logging.exception("info failed")
-        return web.json_response({"error": "មើលព័ត៌មានវីដេអូមិនបាន។"})
+        return web.json_response({"error": explain(e)})
 
 
 async def api_progress(request):
@@ -238,7 +292,13 @@ async def post_init(app: Application):
                        web.post("/api/info", api_info), web.post("/api/progress", api_progress)])
     runner = web.AppRunner(server)
     await runner.setup()
-    await app.bot.set_my_commands([("start", "ចាប់ផ្ដើម")])
+    await app.bot.set_my_commands([("start", "ចាប់ផ្ដើម"), ("help", "របៀបប្រើ")])
+    try:
+        await app.bot.set_my_short_description("ទាញយកវីដេអូ និង MP3 ពី link")
+        await app.bot.set_my_description(
+            "ផ្ញើ link វីដេអូសាធារណៈមក រួចរើស 720p, 360p ឬ MP3។ File អតិបរមា 50MB។")
+    except TelegramError:
+        logging.warning("could not set description")
     await web.TCPSite(runner, "0.0.0.0", int(os.getenv("PORT", "8080"))).start()
     if WEBAPP_URL:
         await app.bot.set_chat_menu_button(
@@ -248,6 +308,7 @@ async def post_init(app: Application):
 def main():
     app = Application.builder().token(TOKEN).concurrent_updates(True).post_init(post_init).build()
     app.add_handler(CommandHandler("start", start))
+    app.add_handler(CommandHandler("help", help_command))
     app.add_handler(CallbackQueryHandler(on_button))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, on_text))
     app.run_polling()
